@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#202924">
+  <title>SkyNet Signal</title>
+  <link rel="stylesheet" href="/static/signal.css">
+  <script src="/static/signal.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="signal-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>SkyNet <em>Signal</em></span>
+    </div>
+    <div class="account">
+      <span id="mode-label" class="mode-label" hidden>Учебный режим</span>
+      <div id="role-switch" class="role-switch" aria-label="Роль в демо" hidden>
+        <button id="role-manager" type="button">Руководитель</button>
+        <button id="role-operator" type="button">Оператор</button>
+      </div>
+      <select id="demo-operator" aria-label="Учебная учётная запись оператора" hidden></select>
+      <span id="account-name" hidden></span>
+      <button id="log-out" type="button" class="button on-dark" hidden>Выйти</button>
+    </div>
+  </header>
+  <section id="sign-in" class="login-panel" hidden>
+    <h1>Войти в SkyNet Signal</h1>
+    <form id="login-form" class="form-stack">
+      <label>Учётная запись<select name="account" id="login-account" required></select></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="button primary" type="submit">Войти</button>
+      <p class="form-message" id="login-message" role="alert"></p>
+    </form>
+  </section>
+
+  <div id="app" class="workspace" hidden>
+    <aside class="sidebar" aria-label="Навигация по звонкам">
+      <div class="sidebar-head">
+        <h2 id="calls-heading">Звонки</h2>
+        <button id="upload-open" class="button add" type="button" hidden>+ Загрузить</button>
+      </div>
+      <div class="sidebar-actions">
+        <button id="queue" class="nav-button" type="button" aria-pressed="false" hidden>
+          <span class="queue-dot" aria-hidden="true"></span>К проверке <span id="queue-count" class="count"></span>
+        </button>
+        <button id="recs-open" class="nav-button" type="button" aria-pressed="false">
+          <span class="rec-icon" aria-hidden="true"></span>Рекомендации <span id="rec-count" class="count"></span>
+        </button>
+      </div>
+      <div id="call-list" class="call-list"></div>
+    </aside>
+
+    <main id="call-view" class="call-view">
+      <div id="call-empty" class="empty large">Выберите звонок.</div>
+      <div id="call-head" hidden>
+        <div id="call-meta" class="context"></div>
+        <h1 id="call-title"></h1>
+        <div id="player" class="player" hidden>
+          <audio id="audio" preload="metadata"></audio>
+          <button id="play" class="play-button" type="button" aria-label="Воспроизвести">
+            <span id="play-icon" class="play-icon" aria-hidden="true"></span>
+          </button>
+          <div class="track">
+            <input id="timeline" type="range" min="0" max="0" value="0" step="0.01" aria-label="Позиция записи">
+            <div class="player-times"><span id="current-time">0:00</span><span id="duration">0:00</span></div>
+          </div>
+          <select id="speed" aria-label="Скорость воспроизведения">
+            <option value="0.75">0,75×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.25">1,25×</option>
+            <option value="1.5">1,5×</option>
+          </select>
+        </div>
+        <p id="audio-message" class="form-message" role="status" hidden></p>
+      </div>
+      <div id="transcript-toolbar" class="transcript-toolbar" hidden>
+        <h2>Расшифровка</h2>
+        <label id="autoscroll-control" class="check"><input id="autoscroll" type="checkbox" checked> Следить за записью</label>
+      </div>
+      <section id="transcript" class="transcript" aria-label="Реплики"></section>
+    </main>
+
+    <aside id="review" class="review" aria-label="Разбор звонка" hidden></aside>
+
+    <main id="rec-view" class="rec-view" hidden>
+      <div class="context" id="rec-context">Обратная связь по звонкам</div>
+      <h1>Рекомендации</h1>
+      <div id="rec-list" class="rec-list"></div>
+    </main>
+  </div>
+
+  <dialog id="upload-dialog" aria-labelledby="upload-title">
+    <form id="upload-form" class="form-stack">
+      <div class="dialog-head"><h2 id="upload-title">Загрузить звонок</h2><button id="upload-close" class="button" type="button" aria-label="Закрыть">×</button></div>
+      <label>Название<input name="title" maxlength="140" required placeholder="Например, заявка с сайта"></label>
+      <div class="form-grid">
+        <label>Оператор<select name="operator_id" id="upload-operator" required></select></label>
+        <label>Начало звонка (МСК)<input name="started_at" type="datetime-local" step="1" required></label>
+        <label>Направление<select name="direction"><option value="incoming">Входящий</option><option value="outgoing">Исходящий</option></select></label>
+        <label>Сценарий<select name="goal"><option value="connection">Подключение</option><option value="website">Заявка с сайта</option><option value="renewal">Тариф после акции</option><option value="other">Другой</option></select></label>
+      </div>
+      <label>Запись MP3<input type="file" name="audio" accept="audio/mpeg,.mp3"></label>
+      <label>Канал оператора при распознавании
+        <select name="channel">
+          <option value="right">Правый в стерео</option><option value="left">Левый в стерео</option>
+          <option value="unknown">Роли неизвестны</option><option value="operator">Вся запись — оператор</option>
+          <option value="client">Вся запись — клиент</option>
+        </select>
+      </label>
+      <label>Готовая расшифровка
+        <textarea name="transcript" rows="4" maxlength="200000" placeholder="[00:05] Оператор: Добрый день!&#10;[00:08] Клиент: Здравствуйте!"></textarea>
+      </label>
+      <p class="hint">Добавьте MP3, готовый текст или оба. В моно речи разных участников получат роль «Неизвестно», если для всей записи не выбрана одна роль.</p>
+      <p id="upload-llm" class="hint" hidden>После распознавания текст расшифровки будет отправлен в настроенную модель.</p>
+      <p id="upload-message" class="form-message" role="alert"></p>
+      <button class="button primary" type="submit">Загрузить и обработать</button>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
