@@ -29,6 +29,7 @@ class Settings:
     llm_project: str = ""
     asr_model: str = "small"
     asr_cache: str = ""
+    seed_demo: bool = False
 
     @classmethod
     def from_env(cls):
@@ -50,7 +51,7 @@ class Settings:
         folder = os.getenv("OPENAI_PROJECT_ID", "").strip()
         model = os.getenv("LLM_MODEL", "").strip()
         if folder and not model:
-            model = f"gpt://{folder}/deepseek-v4.1-flash"
+            model = f"gpt://{folder}/aliceai-llm"
         if not folder and model.startswith("gpt://"):
             folder = urlparse(model).netloc
         data_dir = Path(os.getenv("SKYNET_DATA_DIR") or ("data-demo" if demo else "data"))
@@ -67,6 +68,7 @@ class Settings:
             llm_project=folder,
             asr_model=os.getenv("SKYNET_ASR_MODEL", "small"),
             asr_cache=os.getenv("SKYNET_ASR_CACHE", ""),
+            seed_demo=os.getenv("SKYNET_SEED_DEMO", "0") == "1",
         )
 
     @property

@@ -6,7 +6,7 @@ import json
 import sqlite3
 from uuid import uuid4
 
-from rules import CRITERIA, CRITERION_BY_ID, score
+from rules import CRITERIA, CRITERION_BY_ID, review_text, score
 from settings import OPERATORS
 
 SCHEMA = """
@@ -250,6 +250,8 @@ class Store:
             item = dict(row)
             item["reply_ids"] = json.loads(item["reply_ids"])
             item["when"] = item.pop("context")
+            for field in ("finding", "action", "when", "success"):
+                item[field] = review_text(item[field])
             if not manager:
                 for field in ("status", "critical", "created_at", "criterion_id", "when", "success"):
                     item.pop(field)
@@ -279,7 +281,7 @@ class Store:
                 status = "met"
                 reason = "Руководитель снял все замечания по этому пункту."
             checklist.append({
-                **criterion, "status": status, "reason": reason,
+                **criterion, "status": status, "reason": review_text(reason),
                 "reply_ids": json.loads(row.get("reply_ids", "[]")),
                 "model_status": row.get("status"),
                 "reviewed": bool(reviewed or confirmed or (related and all(
@@ -380,7 +382,10 @@ class Store:
             )]
             if not rows:
                 return {"published": 0, "tracking": 0}
-            valid_track = {row["id"] for row in rows if row["action"] and row["context"] and row["success"]}
+            valid_track = {
+                row["id"] for row in rows
+                if all(review_text(row[field]) for field in ("action", "context", "success"))
+            }
             if not set(track_ids) <= valid_track:
                 raise Conflict("У отслеживаемых рекомендаций заполните действие, ситуацию и признак выполнения.")
             for row in rows:
@@ -390,8 +395,8 @@ class Store:
                     db.execute(
                         """INSERT INTO recommendations(id,remark_id,operator_id,action,context,success,created_at)
                            VALUES (?,?,?,?,?,?,?)""",
-                        (new_id(), row["id"], call["operator_id"], row["action"], row["context"],
-                         row["success"], instant),
+                        (new_id(), row["id"], call["operator_id"], review_text(row["action"]),
+                         review_text(row["context"]), review_text(row["success"]), instant),
                     )
                     tracking += 1
         return {"published": published, "tracking": tracking}
@@ -407,13 +412,14 @@ class Store:
         checks = []
         for row in db.execute(query + predicate + " ORDER BY c.started_at DESC", (key,)):
             model = json.loads(row["model_result"])
+            model["reason"] = review_text(model["reason"])
             review = json.loads(row["reviewer_result"]) if row["reviewer_result"] else None
             effective = review or model
             refs = set(effective["reply_ids"])
             result = {
                 "recommendation_id": row["recommendation_id"], "call_id": row["call_id"],
-                "title": row["title"], "started_at": row["started_at"], "action": row["action"],
-                **effective, "reviewed": bool(review),
+                "title": row["title"], "started_at": row["started_at"], "action": review_text(row["action"]),
+                **effective, "reason": review_text(effective["reason"]), "reviewed": bool(review),
                 "evidence": [reply for reply in json.loads(row["transcript"]) if reply["id"] in refs],
             }
             if manager:
@@ -433,6 +439,8 @@ class Store:
             for row in rows:
                 rec = dict(row)
                 rec["when"] = rec.pop("context")
+                for field in ("action", "when", "success", "close_reason"):
+                    rec[field] = review_text(rec[field])
                 if not manager and not rec["opened_at"]:
                     rec.pop("success")
                     rec.pop("when")
@@ -477,7 +485,7 @@ class Store:
             self._not_transcribing(call)
             reply_ids = {reply["id"] for reply in call["transcript"]}
             if not set(refs) <= reply_ids:
-                raise Conflict("Укажите номера реплик из этого звонка.")
+                raise Conflict("Выберите фрагменты расшифровки этого звонка.")
             result = db.execute(
                 """UPDATE recommendation_checks SET reviewer_result=? WHERE recommendation_id=?
                    AND call_id=?""", (encoded({"status": status, "reason": reason, "reply_ids": refs}),
@@ -510,11 +518,11 @@ class Store:
             )
             return call, token, channel, stage, self._eligible(db, call)
 
-    def set_transcript(self, call_id, token, replies):
+    def set_transcript(self, call_id, token, replies, source="whisper"):
         with self.connect(write=True) as db:
             result = db.execute(
-                """UPDATE calls SET transcript=?,transcript_source='whisper',status='analyzing'
-                   WHERE id=? AND job_token=?""", (encoded(replies), call_id, token),
+                """UPDATE calls SET transcript=?,transcript_source=?,status='analyzing'
+                   WHERE id=? AND job_token=?""", (encoded(replies), source, call_id, token),
             )
             if result.rowcount:
                 db.execute("DELETE FROM criteria WHERE call_id=? AND reviewer_status IS NULL", (call_id,))

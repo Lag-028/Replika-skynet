@@ -221,8 +221,9 @@ function renderShell() {
 function renderCallList() {
   const entries = sortedCalls();
   const list = $("call-list");
+  const grouped = manager() && !state.queue;
   list.replaceChildren();
-  if (!entries.length) {
+  if (!grouped && !entries.length) {
     list.append(hint(state.queue ? "Очередь пуста." : "Звонков пока нет.", "empty"));
     return;
   }
@@ -240,7 +241,7 @@ function renderCallList() {
     control.append(node("small", {}, metadata));
     return control;
   };
-  if (state.queue || !manager()) {
+  if (!grouped) {
     list.append(...entries.map(callButton));
     return;
   }
@@ -268,7 +269,8 @@ async function loadDashboard() {
   state.recs = recs;
   if (state.view === "calls") {
     const entries = sortedCalls();
-    if (!entries.some((entry) => entry.id === state.selection)) {
+    const currentCard = state.call?.id === state.selection && calls.some((entry) => entry.id === state.selection);
+    if (!currentCard && !entries.some((entry) => entry.id === state.selection)) {
       resetCall();
       state.selection = entries[0]?.id ?? null;
     }
@@ -336,7 +338,7 @@ async function fetchCall(id) {
 }
 
 function createTiming() {
-  return {ends: [], starts: [], endIndex: 0, startIndex: 0, active: new Set(), last: -1, turn: null};
+  return {ends: [], starts: [], endIndex: 0, startIndex: 0, active: new Set(), last: -1};
 }
 
 function renderCall() {
@@ -360,7 +362,6 @@ function renderCall() {
     $("audio-message").textContent = "Звонок загружен как расшифровка.";
     $("audio-message").hidden = false;
   }
-  $("autoscroll-control").hidden = !call.audio_url;
   $("transcript-toolbar").hidden = !call.transcript.length;
   renderTranscript(call);
 }
@@ -375,11 +376,12 @@ function renderTranscript(call) {
     return;
   }
   for (const reply of call.transcript) {
-    const canJump = !!call.audio_url && Number.isFinite(reply.start);
+    const time = Number.isFinite(reply.start) ? stamp(reply.start) : null;
+    const canJump = !!call.audio_url && time !== null;
     const meta = node("div", {class: "turn-meta"},
-      canJump ? button(stamp(reply.start), "jump", () => jumpToReply(reply.id),
-        {"aria-label": `К реплике ${reply.id}, ${stamp(reply.start)}`})
-        : node("span", {}, Number.isFinite(reply.start) ? stamp(reply.start) : `№${reply.id}`),
+      canJump ? button(time, "jump", () => jumpToReply(reply.id),
+        {"aria-label": `К фрагменту на ${time}`})
+        : time !== null ? node("span", {}, time) : null,
       node("strong", {}, ROLES[reply.role] || ROLES.unknown));
     const line = node("div", {class: "line"});
     const turn = node("article", {class: "turn", id: `reply-${reply.id}`}, meta, line);
@@ -387,11 +389,11 @@ function renderTranscript(call) {
     if (canJump && reply.words.length) {
       for (const [index, word] of reply.words.entries()) {
         if (index) line.append(" ");
-        const part = button(word.text, "word", () => seek(word.start, true), {
+        const part = button(word.text, "word", () => seek(word.start), {
           "data-start": word.start, "data-end": word.end,
           title: `К слову · ${stamp(word.start)}`,
         });
-        timing.starts.push({...word, element: part, turn});
+        timing.starts.push({...word, element: part});
         line.append(part);
       }
     } else {
@@ -401,24 +403,19 @@ function renderTranscript(call) {
   }
   timing.starts.sort((a, b) => a.start - b.start);
   timing.ends = [...timing.starts].sort((a, b) => a.end - b.end);
-  paint(audio.currentTime, false);
+  paint(audio.currentTime);
 }
 
-function nearestTurn(time) {
-  let nearest = null;
-  for (const candidate of turns.values()) {
-    const {start, end} = candidate.reply;
-    if (Number.isFinite(start) && time >= start && (end == null || time <= end)
-        && (!nearest || start >= nearest.reply.start)) nearest = candidate;
-  }
-  return nearest?.element ?? null;
-}
-
-function paint(time, follow = false) {
+function paint(time) {
   if (!Number.isFinite(time)) return;
   $("timeline").value = String(time);
   const display = stamp(time);
   if ($("current-time").textContent !== display) $("current-time").textContent = display;
+  const anchor = $("note-anchor-label");
+  if (anchor) {
+    const label = `Привязать к ${stamp(notePosition(time))}`;
+    if (anchor.textContent !== label) anchor.textContent = label;
+  }
   const data = timing;
   while (data.endIndex > 0 && data.ends[data.endIndex - 1].end > time) {
     data.ends[--data.endIndex].element.classList.remove("is-spoken");
@@ -435,7 +432,6 @@ function paint(time, follow = false) {
     const word = data.starts[data.startIndex++];
     if (word.end > time) data.active.add(word);
   }
-  let latest = null;
   for (const word of data.active) {
     if (word.end <= time) {
       word.element.classList.remove("is-speaking");
@@ -445,26 +441,16 @@ function paint(time, follow = false) {
     const progress = 100 * Math.max(0, (time - word.start) / (word.end - word.start));
     word.element.style.setProperty("--fill", `${progress.toFixed(2)}%`);
     word.element.classList.add("is-speaking");
-    latest = word.turn;
-  }
-  if (!latest && !data.starts.length) latest = nearestTurn(time);
-  if (latest !== data.turn) {
-    data.turn?.classList.remove("is-current");
-    latest?.classList.add("is-current");
-    data.turn = latest;
-    if (follow && $("autoscroll").checked) {
-      latest?.scrollIntoView({behavior: "smooth", block: "nearest"});
-    }
   }
   data.last = time;
 }
 
-function seek(time, follow = false) {
+function seek(time) {
   if (!state.call?.audio_url) return;
   const limit = Number.isFinite(audio.duration) ? audio.duration : state.call.duration ?? time;
   const position = Math.max(0, Math.min(time, limit));
   audio.currentTime = position;
-  paint(position, follow);
+  paint(position);
 }
 
 function jumpToReply(id) {
@@ -477,24 +463,24 @@ function jumpToReply(id) {
 }
 
 function frame() {
-  paint(audio.currentTime, true);
+  paint(audio.currentTime);
   if (!audio.paused && !audio.ended) raf = requestAnimationFrame(frame);
 }
 
 function evidence(replies, ownerCall = state.selection) {
   if (!replies.length) return null;
   return node("div", {class: "evidence"}, replies.map((reply) => {
-    const label = Number.isFinite(reply.start) ? stamp(reply.start) : `№${reply.id}`;
-    const jump = button(label, "jump", async () => {
+    const time = Number.isFinite(reply.start) ? stamp(reply.start) : null;
+    const jump = button(time || "К фрагменту", "jump", async () => {
       if (state.view === "calls" && ownerCall === state.selection) jumpToReply(reply.id);
       else {
         await selectCall(ownerCall, reply.id);
         state.backTo = "recs";
         renderReview();
       }
-    }, {"aria-label": `К реплике ${reply.id}, ${label}`});
+    }, {"aria-label": time ? `К фрагменту на ${time}` : "К фрагменту расшифровки"});
     return node("div", {class: "evidence-piece"}, jump,
-      node("p", {}, `${ROLES[reply.role] || ROLES.unknown}. ${reply.text}`));
+      node("p", {}, `${ROLES[reply.role] || ROLES.unknown}: ${reply.text}`));
   }));
 }
 
@@ -532,14 +518,16 @@ function inlineForm(fields, text, submit) {
   return form;
 }
 
+function notePosition(time = audio.currentTime) {
+  return Math.min(time, state.call.duration ?? time);
+}
+
 function noteForm() {
-  const call = state.call;
-  const anchor = Math.min(audio.currentTime, call.duration ?? audio.currentTime);
   const form = inlineForm([
     field("Комментарий оператору", editText("finding", "", 3, true)),
-    call.audio_url ? node("label", {class: "check"}, node("input", {
+    state.call.audio_url ? node("label", {class: "check"}, node("input", {
       type: "checkbox", name: "anchor",
-    }), `Привязать к ${stamp(anchor)}`) : null,
+    }), node("span", {id: "note-anchor-label"}, `Привязать к ${stamp(notePosition())}`)) : null,
     node("details", {}, node("summary", {}, "Добавить действие для следующих звонков"),
       node("div", {class: "form-inline"},
         field("Действие", editText("action")),
@@ -547,7 +535,7 @@ function noteForm() {
         field("Как проверить выполнение", editText("success")))),
   ], "Сохранить комментарий", (save, form, error) => {
     const values = formInput(form);
-    mutation(save, callPath("/notes"), "POST", {...values, anchor: values.anchor ? anchor : null},
+    mutation(save, callPath("/notes"), "POST", {...values, anchor: values.anchor ? notePosition() : null},
       () => { state.noteOpen = false; toast("Комментарий готов к отправке."); }, error);
   });
   form.classList.add("card");
@@ -565,7 +553,7 @@ function remarkCard(remark) {
     isManager && remark.critical ? tag("Критичное", "critical") : null,
     isManager && status ? tag(status, !remark.published_at && remark.status === "pending" ? "pending" : "") : null,
     Number.isFinite(remark.anchor) ? button(stamp(remark.anchor), "jump",
-      () => seek(remark.anchor, true), {"aria-label": "К моменту комментария"}) : null),
+      () => seek(remark.anchor), {"aria-label": "К моменту комментария"}) : null),
   node("p", {}, remark.finding));
   const quotes = evidenceFor(remark.reply_ids);
   if (quotes) card.append(quotes);
@@ -638,8 +626,9 @@ function renderChecklist(call) {
     node("summary", {}, "Чек-лист звонка"));
   list.addEventListener("toggle", () => { if (list.isConnected) state.checklistOpen = list.open; });
   for (const item of call.checklist) {
+    const reason = item.reason || item.description;
     const body = node("div", {class: "checklist-body", hidden: true},
-      hint(item.reason || item.description), evidenceFor(item.reply_ids));
+      reason ? hint(reason) : null, evidenceFor(item.reply_ids));
     if (call.transcript.length) {
       const form = inlineForm([
         field("Решение", select(CRITERIA, item.status, {name: "status"})),
@@ -665,25 +654,29 @@ function renderChecklist(call) {
 
 function jobControls(call) {
   if (call.source === "demo") return null;
-  if (processing(call)) return hint(JOB_STATES[call.status], "empty");
+  if (processing(call)) {
+    return node("p", {class: "job-status card", role: "status"}, JOB_STATES[call.status]);
+  }
+  const hasTranscript = call.transcript.length > 0;
   const info = node("div", {class: "card"});
   if (call.error) info.append(hint(call.error, "error-text"));
-  else if (!state.session.llm_ready) info.append(hint(
-    "Анализ новых звонков доступен после настройки модели в .env."));
-  if (call.status !== "ready" || state.session.llm_ready) {
-    const rerun = state.session.llm_ready && call.transcript.length;
-    if (rerun || !call.transcript.length) info.append(node("div", {class: "buttons"},
-      button(rerun ? "Запустить анализ" : "Распознать запись", "button",
-        (event) => mutation(event.currentTarget, callPath("/process"), "POST", {}))));
+  else if (hasTranscript && call.status !== "ready" && !state.session.llm_ready) {
+    info.append(hint("Расшифровка готова. Для анализа настройте модель в .env."));
   }
-  if (call.audio_url && !call.reviewed_at && call.checklist.every((criterion) => !criterion.reviewed)
-      && !call.remarks.some((remark) => remark.origin === "ai" && remark.status !== "pending")
-      && !call.followups.some((check) => check.reviewed)) {
+  if (hasTranscript && state.session.llm_ready) {
+    info.append(node("div", {class: "buttons"}, button("Запустить анализ", "button",
+      (event) => mutation(event.currentTarget, callPath("/process"), "POST", {}))));
+  }
+  const reviewStarted = call.reviewed_at || call.checklist.some((criterion) => criterion.reviewed)
+    || call.remarks.some((remark) => remark.origin === "ai" && remark.status !== "pending")
+    || call.followups.some((check) => check.reviewed);
+  if (call.audio_url && (!hasTranscript || !reviewStarted)) {
     info.append(inlineForm([field("Канал оператора", select(CHANNELS, call.channel, {name: "channel"}))],
-      "Распознать с выбранным каналом", (save, form, error) => mutation(
+      hasTranscript ? "Распознать с выбранным каналом" : "Распознать запись",
+      (save, form, error) => mutation(
         save, callPath("/process"), "POST", {...formInput(form), retranscribe: true}, null, error)));
   }
-  return info.children.length ? info : null;
+  return info.children.length ? node("div", {class: "job-status"}, info) : null;
 }
 
 function renderReview() {
@@ -698,6 +691,8 @@ function renderReview() {
     const back = button("← К рекомендациям", "button", openRecommendations);
     panel.append(node("div", {class: "buttons", style: "margin:0 0 9px"}, back));
   }
+  const job = manager() ? jobControls(call) : null;
+  if (job && call.status !== "ready") panel.append(job);
   const active = call.remarks.filter((remark) => remark.status !== "rejected");
   if (manager()) panel.append(renderScore(call));
   const heading = node("div", {class: "review-title"},
@@ -720,8 +715,13 @@ function renderReview() {
   panel.append(heading);
   if (commentForm) panel.append(commentForm);
   if (focused) focused.focus();
-  if (!active.length) panel.append(hint(manager() ? "Замечаний нет." : "Обратной связи по звонку пока нет.", "empty"));
-  else panel.append(node("div", {class: "card-list"}, active.map(remarkCard)));
+  if (active.length) panel.append(node("div", {class: "card-list"}, active.map(remarkCard)));
+  else {
+    let message = "Обратной связи по звонку пока нет.";
+    if (manager()) message = call.status === "ready" || call.reviewed_at
+      ? "Замечаний нет." : "Замечания пока не готовы.";
+    panel.append(hint(message, "empty"));
+  }
   const dismissed = call.remarks.filter((remark) => remark.status === "rejected");
   if (manager() && dismissed.length) panel.append(node("details", {class: "followups"},
     node("summary", {}, `Снятые замечания · ${dismissed.length}`),
@@ -755,8 +755,7 @@ function renderReview() {
         event.currentTarget, callPath("/review"), "POST", undefined, () => toast("Проверка завершена.")),
       {disabled: !!pending.length || processing(call)})));
   }
-  const job = jobControls(call);
-  if (job) panel.append(node("div", {style: "margin-top:9px"}, job));
+  if (job && call.status === "ready") panel.append(job);
 }
 
 function renderCheck(check, withinCall) {
@@ -776,22 +775,44 @@ function renderCheck(check, withinCall) {
   }));
   if (manager()) {
     if (check.reviewed) result.append(hint(`Вывод модели · ${RESULTS[check.model_result.status]}`));
+    const choices = node("div", {class: "evidence-picker"});
     const form = inlineForm([
       field("Решение", select(RESULTS, check.status, {name: "status"})),
       field("Основание", editText("reason", check.reviewed ? check.reason : "", 2, true)),
-      field("Номера реплик через запятую", node("input", {
-        name: "refs", value: check.reply_ids.join(", "), pattern: "[0-9, ]*",
-      })),
+      node("details", {}, node("summary", {}, "Фрагменты разговора"), choices),
     ], "Сохранить решение", (save, form, error) => {
-      const {status, reason, refs} = formInput(form);
-      const reply_ids = refs.split(",").map((ref) => ref.trim()).filter(Boolean).map(Number);
+      const values = new FormData(form);
+      const reply_ids = values.getAll("refs").map(Number);
+      if (reply_ids.length > 20) {
+        error.textContent = "Выберите до 20 фрагментов.";
+        return;
+      }
       mutation(save, `/recommendations/${check.recommendation_id}/checks/${check.call_id}`,
-        "PATCH", {status, reason, reply_ids}, () => toast("Решение сохранено."), error);
+        "PATCH", {status: values.get("status"), reason: values.get("reason"), reply_ids},
+        () => toast("Решение сохранено."), error);
     });
     form.hidden = true;
-    actions.append(button("Уточнить вывод", "button", () => {
-      form.hidden = !form.hidden;
-      if (!form.hidden) form.querySelector("select").focus();
+    actions.append(button("Уточнить вывод", "button", (event) => {
+      if (!form.hidden) {
+        form.hidden = true;
+        return;
+      }
+      return run(event.currentTarget, async (generation) => {
+        if (!choices.hasChildNodes()) {
+          const call = withinCall ? state.call : await api(`/calls/${check.call_id}`);
+          if (generation !== state.generation || !form.isConnected) return;
+          choices.replaceChildren(...call.transcript.map((reply) => {
+            const speaker = ROLES[reply.role] || ROLES.unknown;
+            const time = Number.isFinite(reply.start) ? `${stamp(reply.start)} · ` : "";
+            return node("label", {class: "check evidence-choice"},
+              node("input", {type: "checkbox", name: "refs", value: reply.id,
+                checked: check.reply_ids.includes(reply.id)}),
+              node("span", {}, `${time}${speaker}: ${reply.text}`));
+          }));
+        }
+        form.hidden = false;
+        form.querySelector("select").focus();
+      });
     }));
     result.append(actions, form);
   } else if (actions.children.length) result.append(actions);
@@ -916,7 +937,7 @@ audio.addEventListener("pause", () => {
   cancelAnimationFrame(raf);
 });
 audio.addEventListener("ended", () => paint(audio.currentTime));
-audio.addEventListener("timeupdate", () => paint(audio.currentTime, !audio.paused));
+audio.addEventListener("timeupdate", () => paint(audio.currentTime));
 audio.addEventListener("seeked", () => paint(audio.currentTime));
 audio.addEventListener("loadedmetadata", () => {
   if (!Number.isFinite(audio.duration)) return;
@@ -930,7 +951,7 @@ audio.addEventListener("error", () => {
   $("audio-message").textContent = "Аудиофайл пока недоступен.";
   $("audio-message").hidden = false;
 });
-$("timeline").addEventListener("input", () => seek(Number($("timeline").value), true));
+$("timeline").addEventListener("input", () => seek(Number($("timeline").value)));
 $("speed").addEventListener("change", () => { audio.playbackRate = Number($("speed").value); });
 
 $("role-manager").addEventListener("click", (event) => switchAccount(event.currentTarget, "manager"));
