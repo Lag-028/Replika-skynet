@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -12,6 +13,7 @@ from analyze import parse_draft, validate_draft
 from app import create_app
 from settings import Settings
 from store import iso
+from transcripts import GIGAAM_MODEL
 
 
 class WorkflowTest(unittest.TestCase):
@@ -182,6 +184,14 @@ class WorkflowTest(unittest.TestCase):
 
 
 class EmptyDemoTest(unittest.TestCase):
+    def test_default_recognizer_is_gigaam_without_dotenv(self):
+        with TemporaryDirectory() as directory, patch("settings.ROOT", Path(directory)), patch.dict(
+            "os.environ", {}, clear=True
+        ):
+            self.assertEqual(Settings.from_env().asr_model, GIGAAM_MODEL)
+            with patch.dict("os.environ", {"SKYNET_ASR_MODEL": "small"}):
+                self.assertEqual(Settings.from_env().asr_model, "small")
+
     def test_empty_workspace_has_both_operators_and_no_demo_calls(self):
         with TemporaryDirectory() as directory:
             settings = Settings(Path(directory))

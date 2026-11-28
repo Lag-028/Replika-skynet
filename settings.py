@@ -8,6 +8,8 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
+from transcripts import GIGAAM_MODEL
+
 ROOT = Path(__file__).resolve().parent
 OPERATORS = {
     "op_01": "Алина Смирнова",
@@ -27,7 +29,7 @@ class Settings:
     llm_key: str = ""
     llm_model: str = ""
     llm_project: str = ""
-    asr_model: str = "small"
+    asr_model: str = GIGAAM_MODEL
     asr_cache: str = ""
     seed_demo: bool = False
 
@@ -66,7 +68,7 @@ class Settings:
             llm_key=os.getenv("LLM_API_KEY", "").strip(),
             llm_model=model,
             llm_project=folder,
-            asr_model=os.getenv("SKYNET_ASR_MODEL", "small"),
+            asr_model=os.getenv("SKYNET_ASR_MODEL", "").strip() or GIGAAM_MODEL,
             asr_cache=os.getenv("SKYNET_ASR_CACHE", ""),
             seed_demo=os.getenv("SKYNET_SEED_DEMO", "0") == "1",
         )
