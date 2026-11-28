@@ -68,6 +68,7 @@ FOLLOWUPS = {
     ],
 }
 ASSETS = {"renewal": RENEWAL, "connection": CONNECTION, "good": GOOD, **FOLLOWUPS}
+SYNTHETIC = "Синтетический · "
 DEMO_ACTION = "Назвать точную ежемесячную цену после акции."
 DEMO_CONTEXT = "Клиент уточняет будущую стоимость или оператор предлагает сохранить тариф после акции."
 DEMO_SUCCESS = "В разговоре звучат новая сумма за месяц и момент, с которого она действует."
@@ -76,6 +77,11 @@ SEEDS = [
     ("renewal", "op_01", "Тариф после акции", "outgoing", "renewal", 0),
     ("good", "op_01", "Новая заявка на подключение", "incoming", "website", -8),
     ("connection", "op_02", "Подключение на Садовой", "incoming", "connection", -16),
+]
+ORGANIZER_SEEDS = [
+    ("organizer-post-promo", "op_02", "Стоимость после акции", "incoming", "connection", -2),
+    ("organizer-address", "op_02", "Трактовка адреса", "outgoing", "renewal", -4),
+    ("organizer-good", "op_02", "Хороший", "outgoing", "website", -6),
 ]
 TITLES = {
     "applied": "Следующий звонок · точную цену назвали",
@@ -178,19 +184,28 @@ def read_asset(asset):
     audio = ROOT / "demo_audio" / f"{asset}.mp3"
     if timings.is_file() and audio.is_file():
         data = json.loads(timings.read_text(encoding="utf-8"))
-        return normalize(data["replies"]), f"demo:{audio.name}", data["duration"]
+        return normalize(data["replies"]), f"demo:{audio.name}", data["duration"], data.get("draft")
     transcript = normalize([{"text": text, "role": role} for role, text in ASSETS[asset]])
-    return transcript, None, None
+    return transcript, None, None, None
 
 
 def seed(store):
     base = datetime.now(timezone.utc) - timedelta(minutes=30)
     with store.connect(write=True) as db:
-        for asset, operator, title, direction, goal, shift in SEEDS:
+        db.executemany(
+            "UPDATE calls SET title=? WHERE title=? AND source='demo'",
+            [(SYNTHETIC + title, title) for title in TITLES.values()],
+        )
+        for asset, operator, label, direction, goal, shift in SEEDS + ORGANIZER_SEEDS:
             call_id = f"demo-{asset}"
-            if db.execute("SELECT 1 FROM calls WHERE id=?", (call_id,)).fetchone():
+            prefix = SYNTHETIC if asset in ASSETS else "От организаторов · "
+            title = prefix + label
+            existing = db.execute("SELECT title FROM calls WHERE id=?", (call_id,)).fetchone()
+            if existing:
+                if existing["title"] == label:
+                    db.execute("UPDATE calls SET title=? WHERE id=? AND source='demo'", (title, call_id))
                 continue
-            replies, audio, duration = read_asset(asset)
+            replies, audio, duration, prepared = read_asset(asset)
             call = {
                 "id": call_id, "operator_id": operator, "title": title,
                 "started_at": iso(base + timedelta(minutes=shift)), "direction": direction,
@@ -198,13 +213,13 @@ def seed(store):
                 "audio_name": audio, "duration": duration, "status": "ready",
             }
             store._insert_call(db, call, replies)
-            draft = validate_draft(_draft(asset), replies, [])
+            draft = validate_draft(prepared if prepared is not None else _draft(asset), replies, [])
             store._save_draft(db, call, draft)
 
 
 def has_demo_scenarios(rec):
     return (
-        rec["call_id"] == "demo-renewal" and rec["action"] == DEMO_ACTION
+        rec["call_id"] in ("demo-renewal", "demo-organizer-post-promo") and rec["action"] == DEMO_ACTION
         and rec["when"] == DEMO_CONTEXT and rec["success"] == DEMO_SUCCESS
     )
 
@@ -219,10 +234,10 @@ def add_followup(store, rec_id, scenario):
             raise Conflict("Оператор должен открыть действующую учебную рекомендацию.")
         if not has_demo_scenarios({**dict(found), "when": found["context"], "call_id": found["initial_call"]}):
             raise Conflict("Учебные звонки подготовлены для рекомендации о цене после акции.")
-        replies, audio, duration = read_asset(scenario)
+        replies, audio, duration, _ = read_asset(scenario)
         goal = "other" if scenario == "not_applicable" else "renewal"
         call = {
-            "id": new_id(), "operator_id": found["operator_id"], "title": TITLES[scenario],
+            "id": new_id(), "operator_id": found["operator_id"], "title": SYNTHETIC + TITLES[scenario],
             "started_at": iso(datetime.now(timezone.utc)),
             "direction": "incoming" if scenario == "not_applicable" else "outgoing",
             "goal": goal, "channel": "unknown", "source": "demo", "transcript_source": "demo",
