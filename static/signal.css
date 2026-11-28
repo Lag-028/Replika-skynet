@@ -42,7 +42,6 @@ button:disabled { opacity: .62; cursor: default; }
 .signal-mark i:nth-child(3) { height: 19px; }
 .signal-mark i:nth-child(4) { height: 9px; }
 .account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; }
-.mode-label { color: #c8d5cc; font-size: 11px; }
 .role-switch { display: flex; gap: 2px; padding: 3px; border: 1px solid #4a584f; border-radius: 8px; }
 .role-switch button { padding: 4px 9px; border: 0; background: transparent; color: #d1ddd4; border-radius: 5px; font-size: 12px; }
 .role-switch button[aria-pressed=true] { background: #3b4e42; color: #f7fff8; }
@@ -60,8 +59,10 @@ button:disabled { opacity: .62; cursor: default; }
 }
 .nav-button[aria-pressed=true] { border-color: var(--green); background: var(--green-bg); color: var(--green); }
 .nav-button .count { margin-inline-start: auto; }
-.queue-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
-.rec-icon { width: 9px; height: 11px; border: 1px solid var(--green); border-radius: 2px; }
+.nav-icon {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+}
 .call-list { display: grid; align-content: start; gap: 3px; }
 .operator-group { border-top: 1px solid var(--line); padding: 6px 0 4px; }
 .operator-group summary { padding: 6px 4px; font-weight: 650; font-size: 13px; overflow-wrap: anywhere; }

@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   session: null, calls: [], recs: [], call: null, selection: null, view: "calls",
-  queue: false, groups: new Set(), recDetails: new Set(), track: new Set(), generation: 0, load: 0,
+  groups: new Set(), recDetails: new Set(), track: new Set(), generation: 0, load: 0,
   poll: null, noteOpen: false, checklistOpen: false, followupsOpen: false, backTo: null,
 };
 const audio = $("audio");
@@ -154,7 +154,6 @@ function renderSession() {
     (person) => [person.id, person.name]));
   $("sign-in").hidden = loggedIn;
   $("app").hidden = !loggedIn;
-  $("mode-label").hidden = !demo;
   $("role-switch").hidden = !demo;
   $("demo-operator").hidden = !demo || manager();
   $("log-out").hidden = demo || !loggedIn;
@@ -165,7 +164,7 @@ function renderSession() {
   replaceOptions($("demo-operator"), operators, state.session?.account);
   replaceOptions($("login-account"), {manager: "Руководитель", ...operators}, "manager");
   replaceOptions($("upload-operator"), operators, state.call?.operator_id);
-  $("calls-heading").textContent = manager() ? "Звонки" : "Мои звонки";
+  $("all-calls-label").textContent = manager() ? "Все звонки" : "Мои звонки";
   $("upload-open").hidden = !manager();
   $("queue").hidden = !manager();
   $("upload-llm").hidden = !state.session?.llm_ready;
@@ -179,7 +178,6 @@ async function enterSession(session, previousSelection = null) {
   state.recs = [];
   state.selection = previousSelection;
   state.view = "calls";
-  state.queue = false;
   state.groups.clear();
   state.recDetails.clear();
   state.backTo = null;
@@ -199,43 +197,45 @@ async function switchAccount(control, account, password = "") {
 }
 
 function sortedCalls() {
-  if (!state.queue) return state.calls;
+  if (state.view !== "queue") return state.calls;
   return state.calls.filter((call) => call.queue_priority).sort(
     (left, right) => right.queue_priority - left.queue_priority);
 }
 
 function renderShell() {
-  $("call-view").hidden = state.view !== "calls";
-  $("review").hidden = state.view !== "calls" || !state.call;
-  $("rec-view").hidden = state.view !== "recs";
-  $("queue").setAttribute("aria-pressed", String(state.queue));
-  $("recs-open").setAttribute("aria-pressed", String(state.view === "recs"));
+  const showingRecommendations = state.view === "recs";
+  $("call-view").hidden = showingRecommendations;
+  $("review").hidden = showingRecommendations || !state.call;
+  $("rec-view").hidden = !showingRecommendations;
+  $("all-calls").setAttribute("aria-pressed", String(state.view === "calls"));
+  $("queue").setAttribute("aria-pressed", String(state.view === "queue"));
+  $("recs-open").setAttribute("aria-pressed", String(showingRecommendations));
   $("queue-count").textContent = state.calls.filter((call) => call.queue_priority).length;
   const count = state.recs.filter((rec) => manager() ? !rec.closed_at : !rec.opened_at).length;
   $("rec-count").textContent = count || "";
   $("rec-count").hidden = !count;
   renderCallList();
-  if (state.view === "recs") renderRecommendations();
+  if (showingRecommendations) renderRecommendations();
 }
 
 function renderCallList() {
   const entries = sortedCalls();
   const list = $("call-list");
-  const grouped = manager() && !state.queue;
+  const queue = state.view === "queue";
+  const grouped = manager() && !queue;
   list.replaceChildren();
   if (!grouped && !entries.length) {
-    list.append(hint(state.queue ? "Очередь пуста." : "Звонков пока нет.", "empty"));
+    list.append(hint(queue ? "Очередь пуста." : "Звонков пока нет.", "empty"));
     return;
   }
   const operators = new Map((state.session?.operators || []).map(({id, name}) => [id, name]));
   const callButton = (item) => {
     const flags = [];
-    if (manager() && state.queue) flags.push(item.queue_priority === 4 ? "Критичное" : "К проверке");
+    if (queue) flags.push(item.queue_priority === 4 ? "Критичное" : "К проверке", operators.get(item.operator_id));
     if (!manager() && item.has_feedback) flags.push("Есть обратная связь");
-    if (state.queue) flags.push(operators.get(item.operator_id));
     const metadata = [date(item.started_at), DIRECTIONS[item.direction], ...flags].filter(Boolean).join(" · ");
     const control = button(item.title, "call-button", () => selectCall(item.id), {
-      "aria-current": String(state.view === "calls" && state.selection === item.id),
+      "aria-current": String(state.view !== "recs" && state.selection === item.id),
       "data-call-id": item.id,
     });
     control.append(node("small", {}, metadata));
@@ -267,7 +267,7 @@ async function loadDashboard() {
   if (generation !== state.generation || load !== state.load) return;
   state.calls = calls;
   state.recs = recs;
-  if (state.view === "calls") {
+  if (state.view !== "recs") {
     const entries = sortedCalls();
     const currentCard = state.call?.id === state.selection && calls.some((entry) => entry.id === state.selection);
     if (!currentCard && !entries.some((entry) => entry.id === state.selection)) {
@@ -302,17 +302,14 @@ function resetCall() {
 }
 
 async function selectCall(id, target = null) {
-  if (state.queue && !sortedCalls().some((entry) => entry.id === id)) state.queue = false;
-  state.view = "calls";
-  if (state.selection !== id) {
-    state.backTo = null;
-    resetCall();
-  }
+  state.backTo = state.view === "recs" ? "recs" : null;
+  if (state.view === "recs") state.view = "calls";
+  if (state.selection !== id) resetCall();
   state.selection = id;
   renderShell();
   try {
     await fetchCall(id);
-    if (target && state.selection === id) jumpToReply(target);
+    if (target && state.view !== "recs" && state.selection === id) jumpToReply(target);
   } catch (error) {
     toast(error.message, true);
   }
@@ -471,13 +468,9 @@ function evidence(replies, ownerCall = state.selection) {
   if (!replies.length) return null;
   return node("div", {class: "evidence"}, replies.map((reply) => {
     const time = Number.isFinite(reply.start) ? stamp(reply.start) : null;
-    const jump = button(time || "К фрагменту", "jump", async () => {
-      if (state.view === "calls" && ownerCall === state.selection) jumpToReply(reply.id);
-      else {
-        await selectCall(ownerCall, reply.id);
-        state.backTo = "recs";
-        renderReview();
-      }
+    const jump = button(time || "К фрагменту", "jump", () => {
+      if (state.view !== "recs" && ownerCall === state.selection) jumpToReply(reply.id);
+      else selectCall(ownerCall, reply.id);
     }, {"aria-label": time ? `К фрагменту на ${time}` : "К фрагменту расшифровки"});
     return node("div", {class: "evidence-piece"}, jump,
       node("p", {}, `${ROLES[reply.role] || ROLES.unknown}: ${reply.text}`));
@@ -682,13 +675,13 @@ function jobControls(call) {
 function renderReview() {
   const call = state.call;
   const panel = $("review");
-  panel.hidden = state.view !== "calls" || !call;
+  panel.hidden = state.view === "recs" || !call;
   const draftForm = state.noteOpen ? $("note-form") : null;
   const focused = draftForm?.contains(document.activeElement) ? document.activeElement : null;
   panel.replaceChildren();
   if (!call) return;
   if (state.backTo === "recs") {
-    const back = button("← К рекомендациям", "button", openRecommendations);
+    const back = button("← К рекомендациям", "button", () => openSection("recs"));
     panel.append(node("div", {class: "buttons", style: "margin:0 0 9px"}, back));
   }
   const job = manager() ? jobControls(call) : null;
@@ -768,11 +761,7 @@ function renderCheck(check, withinCall) {
     node("p", {}, check.reason),
     evidence(check.evidence, check.call_id));
   const actions = node("div", {class: "buttons"});
-  if (!withinCall) actions.append(button("Открыть звонок", "button", async () => {
-    await selectCall(check.call_id);
-    state.backTo = "recs";
-    renderReview();
-  }));
+  if (!withinCall) actions.append(button("Открыть звонок", "button", () => selectCall(check.call_id)));
   if (manager()) {
     if (check.reviewed) result.append(hint(`Вывод модели · ${RESULTS[check.model_result.status]}`));
     const choices = node("div", {class: "evidence-picker"});
@@ -825,7 +814,7 @@ async function showRecommendation(rec, control) {
       await api(`/recommendations/${rec.id}/open`, "POST");
     }
     if (generation !== state.generation) return;
-    await openRecommendations();
+    await openSection("recs");
     $(`rec-${rec.id}`)?.scrollIntoView({block: "nearest"});
   });
 }
@@ -852,11 +841,7 @@ function renderRecommendation(rec) {
   const actions = node("div", {class: "buttons"});
   if (!manager() && !rec.opened_at) actions.append(button("Открыть рекомендацию", "button soft",
     (event) => showRecommendation(rec, event.currentTarget)));
-  else actions.append(button("Исходный звонок", "button", async () => {
-    await selectCall(rec.call_id);
-    state.backTo = "recs";
-    renderReview();
-  }));
+  else actions.append(button("Исходный звонок", "button", () => selectCall(rec.call_id)));
   if (manager() && !rec.closed_at) {
     const close = inlineForm([field("Причина закрытия", editText("reason", "", 2, true))],
       "Закрыть", (save, form, error) => mutation(save, `/recommendations/${rec.id}/close`, "POST",
@@ -896,10 +881,16 @@ function renderRecommendations() {
       : "От руководителя пока нет рекомендаций.", "empty")]));
 }
 
-async function openRecommendations() {
-  audio.pause();
-  state.view = "recs";
-  clearTimeout(state.poll);
+async function openSection(view) {
+  state.view = view;
+  state.backTo = null;
+  if (view === "recs") {
+    audio.pause();
+    clearTimeout(state.poll);
+  } else if (!sortedCalls().some((call) => call.id === state.selection)) {
+    state.selection = null;
+    resetCall();
+  }
   renderShell();
   try {
     await loadDashboard();
@@ -969,19 +960,9 @@ $("log-out").addEventListener("click", (event) => run(event.currentTarget, async
   $("login-form").reset();
   await enterSession(result);
 }));
-$("queue").addEventListener("click", async () => {
-  state.queue = !state.queue;
-  state.view = "calls";
-  state.backTo = null;
-  if (!sortedCalls().some((call) => call.id === state.selection)) resetCall();
-  renderShell();
-  try {
-    await loadDashboard();
-  } catch (error) {
-    toast(error.message, true);
-  }
-});
-$("recs-open").addEventListener("click", openRecommendations);
+$("all-calls").addEventListener("click", () => openSection("calls"));
+$("queue").addEventListener("click", () => openSection("queue"));
+$("recs-open").addEventListener("click", () => openSection("recs"));
 $("upload-open").addEventListener("click", () => {
   const form = $("upload-form");
   form.reset();
@@ -1002,7 +983,7 @@ $("upload-form").addEventListener("submit", (event) => {
     if (generation !== state.generation) return;
     $("upload-dialog").close();
     state.view = "calls";
-    state.queue = false;
+    state.backTo = null;
     state.selection = result.id;
     resetCall();
     await loadDashboard();
