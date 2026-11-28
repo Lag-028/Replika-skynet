@@ -19,7 +19,7 @@ class WorkflowTest(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.temp = stack.enter_context(TemporaryDirectory())
-        self.app = create_app(Settings(Path(self.temp)))
+        self.app = create_app(Settings(Path(self.temp), seed_demo=True))
         self.api = stack.enter_context(TestClient(self.app))
         self.assertEqual(self.api.get("/api/session").json()["role"], "manager")
 
@@ -76,6 +76,37 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.call()["score"]["value"], .59)
         self.assertTrue(self.call()["score"]["critical"])
         self.assertEqual(self.api.post("/api/calls/demo-renewal/review").status_code, 200)
+
+    def test_saved_report_fields_hide_reply_numbers_and_keep_evidence(self):
+        offer = next(r for r in self.call()["remarks"] if r["criterion_id"] == "offer")
+        clean = {
+            "finding": "Клиент спросил о цене после акции.",
+            "action": "Назвать цену 575 ₽ после акции.",
+            "when": "Сразу после вопроса клиента.",
+            "success": "Оператор назвал ежемесячную цену.",
+        }
+        store = self.app.state.store
+        with store.connect(write=True) as db:
+            db.execute("UPDATE remarks SET finding=?, action=?, context=?, success=? WHERE id=?", (
+                "Клиент спросил о цене после акции (реплика 31).",
+                "Назвать цену 575 ₽ после акции (реплики №31 и №32).",
+                "Сразу после вопроса клиента (реплика 31).",
+                "Оператор назвал ежемесячную цену [см. реплики 31–32].",
+                offer["id"],
+            ))
+        shown = next(r for r in self.call()["remarks"] if r["id"] == offer["id"])
+        self.assertEqual({key: shown[key] for key in clean}, clean)
+        self.assertEqual(shown["reply_ids"], offer["reply_ids"])
+        self.decision(offer, "confirmed")
+        result = self.api.post("/api/calls/demo-renewal/publish", json={"track_ids": [offer["id"]]})
+        self.assertEqual(result.json(), {"published": 1, "tracking": 1})
+        rec = self.api.get("/api/recommendations").json()[0]
+        for key in ("action", "when", "success"):
+            self.assertEqual(rec[key], clean[key])
+        self.switch("op_01")
+        sent = self.call()["remarks"][0]
+        self.assertEqual(sent["finding"], clean["finding"])
+        self.assertEqual(sent["reply_ids"], offer["reply_ids"])
 
     def test_recommendation_trigger_progress_and_override(self):
         offer = next(r for r in self.call()["remarks"] if r["criterion_id"] == "offer")
@@ -150,7 +181,44 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(api.get("/api/calls").json(), [])
 
 
+class EmptyDemoTest(unittest.TestCase):
+    def test_empty_workspace_has_both_operators_and_no_demo_calls(self):
+        with TemporaryDirectory() as directory:
+            settings = Settings(Path(directory))
+            with TestClient(create_app(settings)) as api:
+                session = api.get("/api/session").json()
+                self.assertEqual(session["role"], "manager")
+                self.assertEqual([operator["id"] for operator in session["operators"]], ["op_01", "op_02"])
+                for account in ("op_01", "op_02", "manager"):
+                    response = api.post("/api/session", json={"account": account})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["account"], account)
+                    self.assertEqual(api.get("/api/calls").json(), [])
+                    self.assertEqual(api.get("/api/recommendations").json(), [])
+                self.assertEqual(api.get("/api/calls/demo-renewal").status_code, 404)
+
+
 class DraftTest(unittest.TestCase):
+    def test_model_report_uses_only_structured_references(self):
+        draft = validate_draft({
+            "criteria": [{"criterion_id": "offer", "status": "missed", "reply_ids": [31],
+                          "reason": "Клиент спросил о цене (реплика 31)."}],
+            "comments": [{"criterion_id": "offer", "reply_ids": [31],
+                          "finding": "В реплике №31 клиент спросил о цене.",
+                          "action": "Назвать цену после акции.",
+                          "when": "При вопросе о цене (реплика 31).",
+                          "success": "Клиент услышал цену 575 ₽."}],
+            "recommendation_checks": [{"recommendation_id": "r1", "status": "missed", "reply_ids": [31],
+                                       "reason": "Цена на 1:46 не прозвучала (реплики: 31, 32)."}],
+        }, [{"id": 31}], [{"id": "r1"}])
+        self.assertEqual(draft["criteria"][4]["reason"], "Клиент спросил о цене.")
+        self.assertEqual(draft["comments"][0]["finding"], "В реплике клиент спросил о цене.")
+        self.assertEqual(draft["comments"][0]["when"], "При вопросе о цене.")
+        self.assertEqual(draft["comments"][0]["success"], "Клиент услышал цену 575 ₽.")
+        self.assertEqual(draft["recommendation_checks"][0]["reason"], "Цена на 1:46 не прозвучала.")
+        for item in (draft["criteria"][4], draft["comments"][0], draft["recommendation_checks"][0]):
+            self.assertEqual(item["reply_ids"], [31])
+
     def test_fabricated_references_are_discarded(self):
         content = """```json
         {"criteria":[{"criterion_id":"offer","status":"missed","reply_ids":[500]}],
