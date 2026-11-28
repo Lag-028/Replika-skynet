@@ -19,7 +19,7 @@ from analyze import AnalyzeError, analyze
 from rules import CRITERION_STATUSES, DIRECTIONS, FOLLOWUP_STATUSES, GOALS
 from settings import OPERATORS, ROOT, Settings
 from store import Conflict, Missing, Store, iso, new_id
-from transcripts import MAX_UPLOAD_BYTES, TranscriptError, parse, probe_audio, transcribe_audio
+from transcripts import GIGAAM_MODEL, MAX_UPLOAD_BYTES, TranscriptError, parse, probe_audio, transcribe_audio
 
 log = logging.getLogger(__name__)
 
@@ -95,7 +95,8 @@ def process_call(store, settings, call, token, channel, stage, recommendations):
                 raise TranscriptError("Для распознавания нужна запись.")
             path = _audio_path(store, call["audio_name"])
             replies = transcribe_audio(path, channel, settings.asr_model, settings.asr_cache)
-            if not store.set_transcript(call_id, token, replies):
+            source = "gigaam" if settings.asr_model == GIGAAM_MODEL else "whisper"
+            if not store.set_transcript(call_id, token, replies, source):
                 return
         if not settings.llm_ready:
             store.end_job(call_id, token, "transcribed")
@@ -126,7 +127,7 @@ def create_app(settings=None):
     async def lifespan(app):
         store.initialize(settings.demo)
         store.recover_jobs()
-        if settings.demo:
+        if settings.demo and settings.seed_demo:
             demo.seed(store)
         yield
 
@@ -154,6 +155,8 @@ def create_app(settings=None):
         response = await call_next(request)
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store, private"
+        elif request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         return response
@@ -361,7 +364,7 @@ def create_app(settings=None):
     def override_check(rec_id: str, call_id: str, body: CheckReview, _: Manager):
         if (body.status not in FOLLOWUP_STATUSES or not body.reason.strip()
                 or (body.status in ("applied", "missed") and not body.reply_ids)):
-            raise Conflict("Укажите статус, основание и номера реплик, если возможность была.")
+            raise Conflict("Укажите решение и основание. Если возможность была, выберите фрагменты разговора.")
         store.override_check(rec_id, call_id, body.status, body.reason.strip(), sorted(set(body.reply_ids)))
         return {"updated": True}
 

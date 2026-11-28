@@ -3,6 +3,8 @@
 from functools import lru_cache
 import json
 import math
+import os
+from pathlib import Path
 import re
 import subprocess
 from threading import Lock
@@ -11,6 +13,9 @@ MAX_DURATION = 30 * 60
 MAX_UPLOAD_BYTES = 70 * 1024 * 1024
 MAX_TRANSCRIPT_SIZE = 200_000
 ASR_LOCK = Lock()
+GIGAAM_MODEL = "gigaam-v3-e2e-rnnt"
+GIGAAM_FRAME_SECONDS = 0.04
+SAMPLE_RATE = 16000
 
 ROLE_LABELS = {
     "оператор": "operator", "клиент": "client", "неизвестно": "unknown",
@@ -135,11 +140,94 @@ def _whisper(model, cache):
     return WhisperModel(model, device="cpu", compute_type="int8", download_root=cache or None)
 
 
+@lru_cache(maxsize=1)
+def _gigaam(cache):
+    import onnx_asr
+    import onnxruntime
+    from onnx_asr.utils import ModelLoadingError
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = min(os.cpu_count() or 1, 4)
+    options.inter_op_num_threads = 1
+    cpu = {"sess_options": options, "providers": ["CPUExecutionProvider"]}
+    try:
+        model = onnx_asr.load_model(
+            GIGAAM_MODEL, path=Path(cache) / GIGAAM_MODEL if cache else None,
+            quantization="int8", **cpu,
+        )
+        vad = onnx_asr.load_vad("silero", path=Path(cache) / "silero" if cache else None, **cpu)
+    except ModelLoadingError:
+        raise TranscriptError("Не удалось загрузить GigaAM. Проверьте доступ к весам и SKYNET_ASR_CACHE.") from None
+    return model.with_vad(vad).with_timestamps()
+
+
+def _gigaam_words(segment):
+    tokens = segment.tokens
+    offsets = segment.timestamps
+    if not tokens or offsets is None or len(tokens) != len(offsets):
+        return []
+    words = []
+    new_word = True
+    for token, offset in zip(tokens, offsets):
+        # Модель возвращает таймкоды частей слова относительно начала речевого фрагмента.
+        start = segment.start + offset
+        end = min(start + GIGAAM_FRAME_SECONDS, segment.end)
+        for part in re.findall(r"\s+|\S+", token):
+            if part.isspace():
+                new_word = True
+                continue
+            if new_word:
+                words.append({"text": part, "start": start, "end": end})
+            else:
+                words[-1]["text"] += part
+                words[-1]["end"] = max(words[-1]["end"], end)
+            new_word = False
+    if "".join(word["text"] for word in words) != "".join(segment.text.split()):
+        return []
+    if any(
+        not segment.start <= word["start"] < word["end"]
+        or round(word["end"], 3) <= round(word["start"], 3)
+        for word in words
+    ):
+        return []
+    return words
+
+
+def _gigaam_rows(signal, role, cache):
+    for segment in _gigaam(cache).recognize(signal, sample_rate=SAMPLE_RATE):
+        if segment.text.strip():
+            yield {
+                "role": role, "text": segment.text, "start": segment.start, "end": segment.end,
+                "words": _gigaam_words(segment),
+            }
+
+
+def _whisper_rows(signal, role, model, cache):
+    segments, _ = _whisper(model, cache).transcribe(
+        signal, language="ru", vad_filter=True, word_timestamps=True,
+        condition_on_previous_text=False,
+    )
+    for segment in segments:
+        words = []
+        for word in segment.words or ():
+            text = word.word.strip()
+            if text and round(word.end, 3) > round(word.start, 3):
+                words.append({"text": text, "start": word.start, "end": word.end})
+        if words:
+            yield {"role": role, "text": " ".join(word["text"] for word in words),
+                   "start": words[0]["start"], "words": words}
+        elif segment.text.strip():
+            yield {"role": role, "text": segment.text, "start": segment.start, "end": segment.end}
+
+
 def transcribe_audio(path, selected_channel, model, cache):
     _, channels = probe_audio(path)
     separate = channels == 2 and selected_channel in ("left", "right")
     try:
         import numpy as np
+        import onnxruntime
+
+        onnxruntime.disable_telemetry_events()
         if separate:
             audio_roles = (
                 ("operator", "client") if selected_channel == "left" else ("client", "operator")
@@ -148,35 +236,24 @@ def transcribe_audio(path, selected_channel, model, cache):
             mono_role = selected_channel if selected_channel in ("operator", "client") else "unknown"
             audio_roles = (mono_role,)
 
-        # FFmpeg декодирует MP3; faster-whisper получает PCM без повторного декодирования через PyAV.
+        # Оба распознавателя получают декодированный FFmpeg сигнал с частотой 16 кГц.
         decoded = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ar", "16000",
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ar", str(SAMPLE_RATE),
              "-ac", str(len(audio_roles)), "-f", "f32le", "-"],
             capture_output=True, check=True, timeout=90,
         )
         signals = np.frombuffer(decoded.stdout, dtype="<f4").reshape(-1, len(audio_roles))
         rows = []
         with ASR_LOCK:
-            whisper = _whisper(model, cache)
             for channel, role in enumerate(audio_roles):
-                segments, _ = whisper.transcribe(
-                    np.ascontiguousarray(signals[:, channel]), language="ru", vad_filter=True,
-                    word_timestamps=True, condition_on_previous_text=False,
-                )
-                for segment in segments:
-                    words = []
-                    for word in segment.words or ():
-                        text = word.word.strip()
-                        if text and round(word.end, 3) > round(word.start, 3):
-                            words.append({"text": text, "start": word.start, "end": word.end})
-                    if words:
-                        rows.append({"role": role, "text": " ".join(word["text"] for word in words),
-                                     "start": words[0]["start"], "words": words})
-                    elif segment.text.strip():
-                        rows.append({"role": role, "text": segment.text, "start": segment.start,
-                                     "end": segment.end})
-    except (ImportError, ModuleNotFoundError):
-        raise TranscriptError("Установите зависимости из requirements-asr.txt для распознавания.") from None
+                signal = np.ascontiguousarray(signals[:, channel])
+                if model == GIGAAM_MODEL:
+                    rows.extend(_gigaam_rows(signal, role, cache))
+                else:
+                    rows.extend(_whisper_rows(signal, role, model, cache))
+    except ImportError:
+        requirements = "requirements-asr-gigaam.txt" if model == GIGAAM_MODEL else "requirements-asr.txt"
+        raise TranscriptError(f"Установите зависимости из {requirements} для распознавания.") from None
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         raise TranscriptError("FFmpeg не смог декодировать аудио.") from None
     if not rows:
